@@ -12,13 +12,16 @@
     <img src="src/sources/9qc6xt9qc6xt9qc6.png" width="150" height="150" alt="Adaptive RAG Logo" style="border-radius: 20px; box-shadow: 0 8px 32px rgba(0, 120, 255, 0.3);">
   </div>
 
-**Adaptive Intelligent RAG System Based on LangGraph and Hybrid Retrieval**
+**Enterprise-Ready Adaptive Agentic RAG with a Go API Gateway, LangGraph, and Hybrid Retrieval**
 
   <div style="width: 100%; height: 2px; margin: 20px 0; background: linear-gradient(90deg, transparent, #007DFF, transparent);"></div>
 
   <div style="display: flex; justify-content: center; align-items: center;">
     <div style="margin: 0 10px;">
     <p align="center">
+    <a href="https://go.dev/" target="_blank">
+        <img src="https://img.shields.io/badge/Go-1.25_Gateway-00ADD8?logo=go&logoColor=white" alt="Go 1.25 Gateway">
+    </a>
     <a href="https://www.python.org/" target="_blank">
         <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
     </a>
@@ -54,61 +57,79 @@
 
 ```mermaid
 graph TD
-    Input([Input: User Question]) --> Router{Router: Intent Routing}
+    Client([Client / OpenAI SDK]) --> Gateway
+
+    subgraph GatewayLayer["Go API Gateway (:8080)"]
+        Gateway[Auth / RBAC / Anti-Spoofing] --> RateLimit[Redis + Memory Token Bucket]
+        RateLimit --> Breaker[Circuit Breaker + SSE Proxy + /v1/chat/completions]
+        Gateway -.-> Metrics["Prometheus /metrics & /ready"]
+    end
+
+    Breaker -->|"X-Gateway-Secret + X-User-Id"| Router{Router: Intent Routing}
 
     Router -- Chat / No Retrieval Needed --> Generator[Generator: Generate Answer]
     Router -- Retrieval Needed --> Rewriter[Rewriter: Query Rewrite / Multi-hop Split]
 
-    Rewriter -- In-Domain Question --> LocalRetrieve[(Local Retrieve: Hybrid Retrieval)]
+    Rewriter -- In-Domain Question --> LocalRetrieve[(Local Retrieve: Concurrent Hybrid Retrieval)]
     Rewriter -- Out-of-Domain Question --> WebSearch[Web Search: Web Fallback]
 
-    LocalRetrieve --> Detection{Detection: Retrieval Quality Check}
+    LocalRetrieve --> Detection{Detection: Rerank + LLM Grader}
     WebSearch --> Detection
 
     Detection -- Failed, Rewrites Again --> Rewriter
     Detection -- Passed --> Generator
 
-    Generator --> Output([Output: Final Answer])
+    Generator --> Output([Output: Final Answer / SSE Stream])
 
     classDef highlight fill:#e1f5fe,stroke:#01579b,stroke-width:2px;
-    class Router,Detection highlight;
+    class Router,Detection,Gateway highlight;
 ```
 
 ## ✨ Key Features
 
-- **📥 Upload & Go**: Upload DOCX / Markdown documents, automatically smart-chunk, vectorize, and dual-write to Milvus + MongoDB — instantly build a domain-specific RAG chatbot.
-- **🔀 Intelligent Intent Routing**: Automatically distinguishes chitchat from knowledge-intensive queries, matches domain tags, dynamically decides between local retrieval, web search, or direct generation.
-- **🔄 Self-Optimizing Queries**: Supports pronoun coreference resolution, multi-hop question decomposition, and domain noise reduction — complex queries are automatically split into parallel sub-queries.
-- **🛡️ Quality Loop**: Reranker re-ranking + LLM Grader secondary evaluation; substandard retrieval triggers rewrite-and-retry with loop protection.
-- **🌐 Web Fallback**: When local knowledge base can't cover the query, MCP protocol connects to Bing search via local `bing-cn-mcp`, automatically supplements external facts.
-- **📊 Observable Evaluation**: Integrated Ragas evaluation framework with Faithfulness / Context Recall metrics and one-click visualization report generation.
+- **🛡️ Production Go API Gateway (`:8080`)**:
+  - **Zero-Trust Auth & RBAC**: Constant-time API key authentication, strips spoofable client `X-User-Id`/`X-User-Role` headers and injects trusted `X-Gateway-Secret`; enforces `admin` role on `/milvus/collection` and `/mongo/*`.
+  - **Distributed Rate Limiting & Circuit Breaking**: Redis Lua token-bucket limiter with automatic in-memory fallback + Closed/Open/Half-Open circuit breaker protecting the Python RAG backend.
+  - **OpenAI Compatibility & SSE Streaming**: Built-in `POST /v1/chat/completions` (unary + streaming) and zero-buffer `POST /chat/stream` SSE forwarding.
+  - **Observability**: `X-Request-Id` propagation, structured JSON `slog` logs, Prometheus `/metrics`, and `/ready` upstream probe.
+- **🔒 Defense-in-Depth Hardening**: Milvus filter expression validation/escaping, MongoDB `$regex` escaping, DOCX ingestion path-traversal defense and upload signature/size checks, explicit CORS allowlists, and sanitized 500 error responses.
+- **📥 Upload & Go**: Supports directory-scoped ingestion (`POST /ingest/docx`) and multipart uploads (`POST /ingest/upload`) with smart chunking and dual-writes to Milvus + MongoDB.
+- **🔀 Concurrent Multi-Hop Retrieval & Quality Loop**: `asyncio.gather` concurrent hybrid search, parent-chunk deduplicated expansion, resilient Rerank + LLM Grader loop, and strict context grounding with `[1]`/`[2]` citations.
 
 ## 🚀 One-Click Startup
 
-### Docker Compose (Recommended)
+### Docker Compose (Recommended: Go Gateway + RAG API Full Stack)
 
 ```bash
-# 0. Start MCP search service on host (in another terminal)
-npx -y bing-cn-mcp
+# 1. Copy env template and fill in your secrets
+cp .env.docker.example .env.docker
 
-# 1. Fill in API keys in .env.docker
-# 2. One-click start Milvus + MongoDB + RAG API
-docker compose up -d
+# 2. Start Milvus + MongoDB + Redis + RAG API + Go Gateway
+docker compose up -d --build
 
-# 3. Verify
-curl http://localhost:8000/health
+# 3. Verify readiness and query via the OpenAI-compatible gateway endpoint
+curl http://localhost:8080/ready
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-user-demo" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"adaptive-agentic-rag","messages":[{"role":"user","content":"What is social loafing?"}]}'
 ```
 
-> ⚠️ MCP service `bing-cn-mcp` must be started separately on the host and is not managed by Docker Compose.
+> Databases and `rag_api` stay on the internal Docker network; only the Go Gateway (`:8080`) is exposed publicly. Prometheus metrics are served at `GET http://localhost:8080/metrics`.
 
-After startup, access Swagger docs：http://localhost:8000/docs
-
-### Local Run
+### Local Development & Tests
 
 ```bash
+# Start Python RAG API
 pip install -r requirements.txt
-# Ensure Milvus, MongoDB, Embedding services are running
 uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+
+# Start Go Gateway (in another terminal)
+cd gateway && go run ./cmd/gateway
+
+# Run test suites
+pytest tests/ -v
+cd gateway && go test -race -v ./...
 ```
 
 ---
@@ -146,9 +167,10 @@ At ingestion, `inject_knowledge_domains_batch()` injects domain tags into docume
 
 ### Document Ingestion
 
-| Method | Path           | Description                                   |
-| ------ | -------------- | --------------------------------------------- |
-| `POST` | `/ingest/docx` | Upload DOCX, auto-chunk, vectorize, and index |
+| Method | Path             | Description                                                    |
+| ------ | ---------------- | -------------------------------------------------------------- |
+| `POST` | `/ingest/docx`   | Ingest DOCX from allowed directory, auto-chunk & dual-index    |
+| `POST` | `/ingest/upload` | Multipart DOCX upload with signature/size validation & indexing |
 
 **Request Body：**
 
@@ -176,9 +198,11 @@ At ingestion, `inject_knowledge_domains_batch()` injects domain tags into docume
 
 ### Knowledge QA
 
-| Method | Path    | Description                       |
-| ------ | ------- | --------------------------------- |
-| `POST` | `/chat` | Send a question, get a RAG answer |
+| Method | Path                   | Description                                            |
+| ------ | ---------------------- | ------------------------------------------------------ |
+| `POST` | `/chat`                | Send a question, get a RAG answer                      |
+| `POST` | `/chat/stream`         | Stream node status & final answer over SSE             |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible chat endpoint (`stream: true/false`) |
 
 **Request Body：**
 
@@ -213,9 +237,11 @@ At ingestion, `inject_knowledge_domains_batch()` injects domain tags into docume
 
 ### Health Check
 
-| Method | Path      | Description          |
-| ------ | --------- | -------------------- |
-| `GET`  | `/health` | Service health check |
+| Method | Path       | Description                                               |
+| ------ | ---------- | --------------------------------------------------------- |
+| `GET`  | `/health`  | Gateway liveness & upstream status check                  |
+| `GET`  | `/ready`   | Readiness probe (checks upstream health & circuit breaker) |
+| `GET`  | `/metrics` | Prometheus metrics exposition                             |
 
 ---
 
@@ -223,13 +249,24 @@ At ingestion, `inject_knowledge_domains_batch()` injects domain tags into docume
 
 ```
 adaptive_agentic_rag/
+├── gateway/                        # Production Go API Gateway
+│   ├── cmd/gateway/main.go         # Entrypoint & graceful shutdown
+│   ├── internal/
+│   │   ├── config/                 # Env config & constant-time API keys
+│   │   ├── middleware/             # Request-ID, JSON logs, CORS, RBAC auth, rate limiting
+│   │   ├── ratelimit/              # Redis Lua token bucket + in-memory fallback
+│   │   ├── circuitbreaker/         # Closed/Open/Half-Open state machine
+│   │   ├── metrics/                # Prometheus /metrics registry
+│   │   └── proxy/                  # SSE reverse proxy, readiness, OpenAI adapter
+│   └── Dockerfile                  # Multi-stage non-root gateway image
+│
 ├── src/
 │   ├── api/                        # FastAPI Route Layer
-│   │   ├── main.py                 # App entry, lifespan, middleware, global exception
+│   │   ├── main.py                 # App entry, lifespan, Request-ID middleware, sanitized errors
 │   │   └── routers/
-│   │       ├── chat.py             # /chat QA endpoint
-│   │       ├── ingest.py           # /ingest document ingestion endpoint
-│   │       └── query.py            # /milvus/* /mongo/* data management endpoints
+│   │       ├── chat.py             # /chat & /chat/stream (SSE) endpoints
+│   │       ├── ingest.py           # /ingest/docx & /ingest/upload endpoints
+│   │       └── query.py            # /milvus/* /mongo/* endpoints (RBAC protected)
 │   │
 │   ├── agent/                      # LangGraph Agent Core
 │   │   ├── graph.py                # StateGraph construction, edge routing, node registration
@@ -237,18 +274,19 @@ adaptive_agentic_rag/
 │   │   └── node/
 │   │       ├── router.py           # Intent routing node (chat vs retrieval)
 │   │       ├── rewriter_node.py    # Query rewrite node (coreference, multi-hop)
-│   │       ├── retrieve.py         # Hybrid retrieval node (Dense + Sparse concurrency)
-│   │       ├── grader_node.py      # LLM Grader quality evaluation node
-│   │       ├── generate_node.py    # Generate answer node
-│   │       └── web_search_node.py  # MCP web fallback node
+│   │       ├── retrieve.py         # Concurrent hybrid retrieval + deduped parent expansion
+│   │       ├── grader_node.py      # Rerank + LLM Grader quality evaluation node
+│   │       ├── generate_node.py    # Strict context-grounded generation node
+│   │       └── web_search_node.py  # MCP web fallback node (timeout & fallback)
 │   │
 │   ├── core/                       # Low-level Client Wrappers
 │   │   ├── config.py               # Config management (Pydantic Settings)
+│   │   ├── security.py             # Milvus filter sanitization, path checks, gateway auth
 │   │   ├── llm_manager.py          # LLM call management (multi-model support)
 │   │   ├── embedding_client.py     # Embedding client
 │   │   ├── vector_client.py        # Milvus vector database client
 │   │   ├── reranker_client.py      # Reranker re-rank client
-│   │   └── db_client.py            # MongoDB client
+│   │   └── db_client.py            # MongoDB & Redis clients
 │   │
 │   ├── retrieval/                  # Retrieval Strategy
 │   │   └── hybrid.py               # Hybrid retrieval (Dense + Sparse WeightedRanker)
@@ -273,12 +311,18 @@ adaptive_agentic_rag/
 │       ├── ragas_scores_chart.png  # Evaluation result chart
 │       └── 9qc6xt9qc6xt9qc6.png    # Logo
 │
-├── docker-compose.yml              # Container orchestration (Milvus + MongoDB + RAG API)
-├── Dockerfile                     # RAG API image build
-├── requirements.txt               # Python dependencies
-├── .env.docker                    # Docker environment variable template
-├── .gitignore                     # Git ignore config
-└── .dockerignore                  # Docker build ignore config
+├── tests/                          # Automated security & RAG pipeline unit tests
+│   ├── conftest.py
+│   ├── test_security.py
+│   └── test_rag_pipeline.py
+├── .github/workflows/ci.yml        # GitHub Actions (Python ruff+pytest & Go race test)
+├── docker-compose.yml              # Full stack (Milvus + MongoDB + Redis + RAG API + Go Gateway)
+├── Dockerfile                      # Non-root RAG API image build
+├── requirements.txt                # Python dependencies
+├── .env.example                    # Local env template
+├── .env.docker.example             # Docker env template
+├── .gitignore                      # Git ignore config
+└── .dockerignore                   # Docker build ignore config
 ```
 
 ---
