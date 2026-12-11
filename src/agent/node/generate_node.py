@@ -10,9 +10,11 @@ from langchain_core.documents import Document
 
 logger = logging.getLogger(__name__)
 
-RETRIEVE_GENERATE_SYSTEM_PROMPT = """你是一个智能问答助手。
-请优先使用提供的文档上下文来回答用户问题。
-如果上下文中提供的信息不足以完整回答问题，你可以结合你自身的知识进行补充，但请在回答中明确指出哪些部分来源于上下文，哪些部分是你补充的常识。
+RETRIEVE_GENERATE_SYSTEM_PROMPT = """你是一个严谨的基于检索增强生成（RAG）的智能问答助手。
+请严格遵循以下规则：
+1. 仅根据下方提供的文档上下文回答用户问题，严禁引入文档未提及的外部先验知识、推测或自行举例。
+2. 在引用的核心事实后使用对应的文档编号标注来源（例如 `[1]`、`[2]`）。
+3. 如果提供的文档上下文不足以回答问题，请直接明确说明“根据当前检索到的文档无法完整回答该问题”，并列出文档中仅能确认的部分。
 """
 TALK_GENERATE_SYSTEM_PROMPT = """你是一个专业的回答用户问题的助手。
 认真回答用户的问题，不要编造信息。
@@ -34,9 +36,8 @@ async def generate_node(state: GraphState, config: RunnableConfig) -> Dict[str, 
         raise ValueError("[Generate Node] state 缺失 question")
     messages = state.get("messages", [])
     documents = state.get("documents", []) or []
-    need_retrieval=state.get("need_retrieval", True)
+    need_retrieval = state.get("need_retrieval", True)
     docs_ctx = _format_documents_context(documents)
-    configurable = config.get("configurable", {})
     llm = LLMManager.get_llm()
     if not need_retrieval:
         prompt=ChatPromptTemplate.from_messages([
@@ -64,14 +65,15 @@ async def generate_node(state: GraphState, config: RunnableConfig) -> Dict[str, 
 
     try:
         response_text = await chain.ainvoke({"messages": trimmed_messages, "question": question, "documents": docs_ctx})
-        
+        generation_text = response_text.content if hasattr(response_text, "content") else str(response_text)
+
         # Check fallback scenario
         potential_hallucination = state.get("retrieval_grade") == "no"
-        
+
         return {
-            "generation": response_text.content if hasattr(response_text, "content") else str(response_text),
+            "generation": generation_text,
             "potential_hallucination": potential_hallucination,
-            "messages": [AIMessage(content=response_text.content)]
+            "messages": [AIMessage(content=generation_text)],
         }
     except Exception as e:
         

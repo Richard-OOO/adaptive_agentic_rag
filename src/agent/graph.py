@@ -241,7 +241,7 @@ if __name__ == "__main__":
             
         except Exception as e:
             print(f"\n 图流转发生异常: {e}")
-            logger.error(f"详细报错信息:", exc_info=True)
+            logger.error("详细报错信息:", exc_info=True)
 
     # 执行异步主函数
     asyncio.run(run_local_test())

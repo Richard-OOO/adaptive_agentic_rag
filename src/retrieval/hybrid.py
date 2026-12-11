@@ -1,17 +1,20 @@
-import logging
 import asyncio
-from typing import List, Optional
+import logging
+from typing import List
 
 from langchain_core.documents import Document
 from pymilvus import AnnSearchRequest, WeightedRanker
 
-from src.core.vector_client import MilvusClientManager
 from src.core.embedding_client import RemoteEmbeddingClient
+from src.core.security import sanitize_milvus_value
+from src.core.vector_client import MilvusClientManager
 
 logger = logging.getLogger(__name__)
 
 
 class NativeMilvusSearcher:
+    _loaded_collections: set[tuple[str, str]] = set()
+
     def __init__(
         self,
         collection_name: str,
@@ -23,21 +26,31 @@ class NativeMilvusSearcher:
         self.collection_name = collection_name
         self.milvus_uri = milvus_uri
         self.client = MilvusClientManager.get_client(uri=milvus_uri)
-        self.embedding_client = RemoteEmbeddingClient(api_url=embedding_api_url, model_name=embedding_model_name, api_key=embedding_api_key)
+        self.embedding_client = RemoteEmbeddingClient(
+            api_url=embedding_api_url,
+            model_name=embedding_model_name,
+            api_key=embedding_api_key,
+        )
 
-        try:
-            self.client.load_collection(self.collection_name)
-        except Exception as e:
-            logger.warning(f"加载集合失败 (可能还未创建): {e}")
+        cache_key = (milvus_uri, collection_name)
+        if cache_key not in self._loaded_collections:
+            try:
+                self.client.load_collection(self.collection_name)
+                self._loaded_collections.add(cache_key)
+            except Exception as e:
+                logger.warning(f"加载集合失败 (可能还未创建): {e}")
 
     def _build_expr(self, user_id: str | None, session_id: str | None, knowledge_domain: str | None = None) -> str | None:
         parts = []
         if user_id:
-            parts.append(f'user_id == "{user_id}"')
+            safe_user = sanitize_milvus_value(user_id)
+            parts.append(f'user_id == "{safe_user}"')
         if session_id:
-            parts.append(f'session_id == "{session_id}"')
+            safe_session = sanitize_milvus_value(session_id)
+            parts.append(f'session_id == "{safe_session}"')
         if knowledge_domain:
-            parts.append(f'knowledge_domains like "%{knowledge_domain}%"')
+            safe_domain = sanitize_milvus_value(knowledge_domain, for_like=True)
+            parts.append(f'knowledge_domains like "%{safe_domain}%"')
         return " and ".join(parts) if parts else None
 
     async def asearch(self, query: str, k: int = 5, user_id: str | None = None, session_id: str | None = None, knowledge_domain: str | None = None) -> List[Document]:

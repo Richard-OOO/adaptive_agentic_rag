@@ -45,27 +45,27 @@ async def grader_node(state: GraphState, config: RunnableConfig) -> Dict[str, An
                 api_key=settings.reranker_api_key,
             )
 
-        logger.info(f"[Retrieve Node] 发起并发重排序请求，对 {len(texts_to_rerank)} 个候选块打分...")
+        logger.info(f"[Grader Node] 发起并发重排序请求，对 {len(texts_to_rerank)} 个候选块打分...")
         scores = await reranker_client.arerank(query=query_to_rerank, texts=texts_to_rerank)
-        print(scores)
-        for doc, score in zip(docs, scores):
-            doc.metadata["rerank_score"] = score
+        if scores is None:
+            logger.warning("[Grader Node] Reranker 不可用，降级保留原始混合检索排序")
+            docs = docs[:rerank_top_k]
+        else:
+            for doc, score in zip(docs, scores):
+                doc.metadata["rerank_score"] = score
 
-        docs.sort(key=lambda x: x.metadata.get("rerank_score", 0.0), reverse=True)
-        # print(docs[0].metadata.content)
-        docs = docs[:rerank_top_k]
-        docs=[doc for doc in docs if doc.metadata.get("rerank_score") >= THRESHOLD_YES]
-        
-        if not docs:
+            docs.sort(key=lambda x: x.metadata.get("rerank_score", 0.0), reverse=True)
+            docs = docs[:rerank_top_k]
+            docs = [doc for doc in docs if doc.metadata.get("rerank_score", 0.0) >= THRESHOLD_YES]
 
-            return {
-                "retrieval_grade": "no",
-                "documents": []
-            }
+            if not docs:
+                return {
+                    "retrieval_grade": "no",
+                    "documents": [],
+                }
 
         top_score = docs[0].metadata.get("rerank_score", 0.0) if docs else 0.0
-        
-        logger.info(f"[Reranker Node] 重排完成。截断保留前 {rerank_top_k} 个，Top 1 得分: {top_score:.4f}, 保留 {len(docs)} 个文档")
+        logger.info(f"[Grader Node] 重排完成。截断保留前 {rerank_top_k} 个，Top 1 得分: {top_score:.4f}, 保留 {len(docs)} 个文档")
 
         logger.info("[Grader Node] 开始使用 LLM 评估检索到的文档是否有用...")
         llm = LLMManager.get_llm()

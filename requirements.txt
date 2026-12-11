@@ -1,6 +1,7 @@
 # ---- Web Framework ----
 fastapi>=0.136.0
 uvicorn[standard]>=0.40.0
+python-multipart>=0.0.20
 
 # ---- LangChain & LangGraph ----
 langchain>=1.2.0

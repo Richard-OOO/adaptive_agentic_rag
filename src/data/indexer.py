@@ -1,8 +1,7 @@
-import json
-import logging
 import asyncio
-from typing import List, Dict, Tuple
+import logging
 from concurrent.futures import ThreadPoolExecutor
+from typing import Dict, List, Tuple
 
 from pymongo import UpdateOne
 
@@ -24,11 +23,17 @@ class DataIndexer:
         milvus_uri: str,
         collection_name: str,
         embedding_api_url: str,
+        embedding_model_name: str = "",
+        embedding_api_key: str = "EMPTY",
         vector_dim: int = 1024,
     ):
         self.collection_name = collection_name
         self.client = MilvusClientManager.get_client(uri=milvus_uri)
-        self.embedding_client = RemoteEmbeddingClient(api_url=embedding_api_url, model_name=embedding_model_name, api_key=embedding_api_key)
+        self.embedding_client = RemoteEmbeddingClient(
+            api_url=embedding_api_url,
+            model_name=embedding_model_name,
+            api_key=embedding_api_key,
+        )
         self.executor = ThreadPoolExecutor(max_workers=4)
 
         if not self.client.has_collection(self.collection_name):
@@ -93,7 +98,7 @@ class DataIndexer:
             mongo_ops = []
             for k, doc in payload_kv_pairs:
                 doc_id = f"rag_payload:{user_id or 'default'}:{k}"
-                doc_data = doc.dict()
+                doc_data = doc.model_dump()
                 mongo_ops.append(
                     UpdateOne(
                         {"_id": doc_id},
@@ -134,3 +139,6 @@ class DataIndexer:
                 vector_inserted += len(batch)
 
         return {"vector_inserts": vector_inserted, "kv_inserts": len(payload_kv_pairs)}
+
+    def close(self) -> None:
+        self.executor.shutdown(wait=False)

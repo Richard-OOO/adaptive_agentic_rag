@@ -1,18 +1,18 @@
 import logging
+from typing import List, Optional
+
 import httpx
-from typing import List
-import concurrent.futures
+
 logger = logging.getLogger(__name__)
 
+
 class RerankClient:
-    
-    _client: httpx.AsyncClient = None
+    _client: Optional[httpx.AsyncClient] = None
 
     def __init__(self, api_base: str, model_name: str, api_key: str = "EMPTY"):
-        self.api_base = api_base.rstrip('/')
+        self.api_base = api_base.rstrip("/")
         self.model_name = model_name
         self.api_key = api_key
-
 
     @classmethod
     def _get_http_client(cls) -> httpx.AsyncClient:
@@ -22,63 +22,49 @@ class RerankClient:
             logger.info("[RerankClient] 初始化全局HTTP 连接池")
         return cls._client
 
-    async def arerank(self, query:str, texts: List[str]) -> List[float]:
-        print(query, texts)
+    async def arerank(self, query: str, texts: List[str]) -> Optional[List[float]]:
+        """Return relevance scores aligned with ``texts``, or ``None`` if the service failed."""
         if not texts:
             return []
 
         client = self._get_http_client()
-
-        headers = {
-            "Content-Type": "application/json"
-        }
+        headers = {"Content-Type": "application/json"}
         if self.api_key and self.api_key.strip() and self.api_key.strip() != "EMPTY":
             headers["Authorization"] = f"Bearer {self.api_key.strip()}"
-        
-        # payload = {
-        #     "model": self.model_name,
 
-        #     "query": query,
-        #     "documents": texts
-            
-        # }
         payload = {
             "model": self.model_name,
             "input": {
                 "query": query,
-                "documents": texts
-            }
-
+                "documents": texts,
+            },
         }
 
         try:
             response = await client.post(
-                f"{self.api_base}", 
+                self.api_base,
                 headers=headers,
-                json=payload
+                json=payload,
             )
             response.raise_for_status()
             data = response.json()
-            
-            data = data.get("output", [])
-            print(data)
-            scores = [0.0] * len(texts)
-            
-            for res in data.get("results", []):
 
+            output = data.get("output")
+            raw_results = output.get("results", []) if isinstance(output, dict) else data.get("results", [])
+            scores = [0.0] * len(texts)
+
+            for res in raw_results or []:
                 idx = res.get("index")
                 if idx is not None and 0 <= idx < len(scores):
+                    scores[idx] = float(res.get("relevance_score", res.get("score", 0.0)))
 
-                    scores[idx] = res.get("relevance_score", res.get("score", 0.0))
-            
             return scores
-            
-        except httpx.HTTPError as e:
-            logger.error(f"API 调用失败: {e}")
-            if hasattr(e, 'response') and e.response:
-                logger.error(f"响应详情: {e.response.text}")
 
-            return [0.0] * len(texts)
+        except (httpx.HTTPError, ValueError) as e:
+            logger.error(f"[RerankClient] API 调用失败: {e}")
+            if hasattr(e, "response") and e.response is not None:
+                logger.error(f"[RerankClient] 响应详情: {e.response.text}")
+            return None
 
 if __name__ == "__main__":
     import asyncio
