@@ -1,7 +1,7 @@
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager
-from typing import Optional
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,6 +79,12 @@ async def lifespan(app: FastAPI):
     logger.info("[Server] ========== 应用关闭 ==========")
 
     try:
+        if app_state.indexer is not None:
+            app_state.indexer.close()
+    except Exception:
+        pass
+
+    try:
         from src.core.vector_client import MilvusClientManager
         MilvusClientManager.close_client()
     except Exception:
@@ -112,42 +118,48 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_cors_origins = settings.cors_origins_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-Id", "X-Admin-Token"],
 )
 
 
 @app.middleware("http")
 async def request_timing_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex
+    request.state.request_id = request_id
     start = time.perf_counter()
     response = await call_next(request)
     elapsed_ms = (time.perf_counter() - start) * 1000
+    response.headers["X-Request-Id"] = request_id
     response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.2f}"
     if elapsed_ms > 3000:
-        logger.warning(f"[SlowRequest] {request.method} {request.url.path} took {elapsed_ms:.0f}ms")
+        logger.warning(f"[SlowRequest] req={request_id} {request.method} {request.url.path} took {elapsed_ms:.0f}ms")
     return response
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"[UnhandledError] {request.method} {request.url.path}: {exc}", exc_info=True)
+    request_id = getattr(request.state, "request_id", "")
+    logger.error(f"[UnhandledError] req={request_id} {request.method} {request.url.path}: {exc}", exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
             "status": "error",
-            "detail": str(exc),
+            "detail": "Internal server error",
             "path": str(request.url.path),
+            "request_id": request_id,
         },
     )
 
 
-from src.api.routers.ingest import router as ingest_router
-from src.api.routers.query import router as query_router
-from src.api.routers.chat import router as chat_router
+from src.api.routers.ingest import router as ingest_router  # noqa: E402
+from src.api.routers.query import router as query_router  # noqa: E402
+from src.api.routers.chat import router as chat_router  # noqa: E402
 
 app.include_router(ingest_router)
 app.include_router(query_router)

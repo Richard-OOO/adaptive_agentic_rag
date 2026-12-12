@@ -12,11 +12,14 @@
     <img src="src/sources/9qc6xt9qc6xt9qc6.png" width="150" height="150" alt="Adaptive RAG Logo" style="border-radius: 20px; box-shadow: 0 8px 32px rgba(0, 120, 255, 0.3);">
   </div>
 
-  **基于 LangGraph 与混合检索的自适应智能 RAG 系统**
+  **基于 Go Gateway + LangGraph 与混合检索的企业级自适应智能 RAG 系统**
 
   <div style="width: 100%; height: 2px; margin: 20px 0; background: linear-gradient(90deg, transparent, #007DFF, transparent);"></div>
 
   <p align="center">
+    <a href="https://go.dev/" target="_blank">
+        <img src="https://img.shields.io/badge/Go-1.25_Gateway-00ADD8?logo=go&logoColor=white" alt="Go 1.25 Gateway">
+    </a>
     <a href="https://www.python.org/" target="_blank">
         <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
     </a>
@@ -51,61 +54,80 @@
 
 ```mermaid
 graph TD
-    Input([Input: 用户问题]) --> Router{Router: 意图路由}
+    Client([Client / OpenAI SDK]) --> Gateway
+
+    subgraph GatewayLayer["Go API Gateway (:8080)"]
+        Gateway[Auth / RBAC / Anti-Spoofing] --> RateLimit[Redis + Memory Token Bucket]
+        RateLimit --> Breaker[Circuit Breaker + SSE Proxy + /v1/chat/completions]
+        Gateway -.-> Metrics["Prometheus /metrics & /ready"]
+    end
+
+    Breaker -->|"X-Gateway-Secret + X-User-Id"| Router{Router: 意图路由}
 
     Router -- 闲聊 / 无需检索 --> Generator[Generator: 生成回答]
     Router -- 存在检索需求 --> Rewriter[Rewriter: 问题重写/多跳拆分]
 
-    Rewriter -- 知识域内问题 --> LocalRetrieve[(Local Retrieve: 本地混合检索)]
+    Rewriter -- 知识域内问题 --> LocalRetrieve[(Local Retrieve: 并发混合检索)]
     Rewriter -- 知识域外问题 --> WebSearch[Web Search: 联网兜底搜索]
 
-    LocalRetrieve --> Detection{Detection: 检索质量检测}
+    LocalRetrieve --> Detection{Detection: Rerank + LLM Grader}
     WebSearch --> Detection
 
     Detection -- 未通过检测触发重写 --> Rewriter
     Detection -- 通过检测 --> Generator
 
-    Generator --> Output([Output: 最终输出])
+    Generator --> Output([Output: 最终输出 / SSE 流])
 
     classDef highlight fill:#e1f5fe,stroke:#01579b,stroke-width:2px;
-    class Router,Detection highlight;
+    class Router,Detection,Gateway highlight;
 ```
 
 ## ✨ 主要功能
 
-- **📥 文档导入即用**：上传 DOCX / Markdown 文档，自动完成智能分块、向量化与双写入库（Milvus + MongoDB），即可构建稳定的垂直领域 RAG 对话。
-- **🔀 智能意图路由**：自动区分闲聊与知识密集型问题，匹配知识域标签，动态决定走本地检索、联网搜索还是直接生成。
-- **🔄 查询自优化**：支持代词指代消解、多跳问题拆分、领域降噪，复杂查询自动拆解为多个子查询并发检索。
-- **🛡️ 质量闭环**：Reranker 重排序 + LLM Grader 二次评估，检索质量不达标自动打回重写重试，上限保护防止死循环。
-- **🌐 联网兜底**：本地知识库无法覆盖时，通过 MCP 协议接入 Bing 搜索，自动补全外部事实。
-- **📊 评估可观测**：集成 Ragas 评估框架，支持 Faithfulness / ContextRecall 指标，一键生成可视化报告。
+- **🛡️ Go 生产级网关（`:8080`）**：
+  - **零信任认证与 RBAC**：常量时间 API Key 校验、剥离客户端伪造的 `X-User-Id`/`X-User-Role` 请求头并注入可信 `X-Gateway-Secret`，管理员路由（`/milvus/collection`、`/mongo/*`）强制 `admin` 角色校验。
+  - **分布式限流与熔断**：基于 Redis Lua 脚本的令牌桶限流（Redis 不可用时自动无缝降级为本地内存令牌桶）+ Closed/Open/Half-Open 熔断器保护上游。
+  - **OpenAI 兼容 & SSE 流式透传**：内置 `/v1/chat/completions`（流式与非流式）与 `/chat/stream` 零缓冲 SSE 转发，可直接接入任何 OpenAI 兼容前端/SDK。
+  - **可观测性**：全链路 `X-Request-Id`、`slog` 结构化 JSON 访问日志、`/metrics` Prometheus 指标暴露及 `/ready` 上游探活。
+- **🔒 纵深安全加固**：Milvus 过滤表达式白名单校验与转义防注入、MongoDB `$regex` 转义防 ReDoS、DOCX 路径穿越防御与上传文件魔数/体积校验、CORS 白名单及 500 脱敏响应。
+- **📥 文档导入即用**：支持安全路径入库（`POST /ingest/docx`）及 Multipart 文件流上传（`POST /ingest/upload`），自动完成智能分块、向量化与双写入库（Milvus + MongoDB）。
+- **🔀 智能意图路由与查询自优化**：自动区分闲聊与知识密集型问题，支持代词指代消解、多跳问题拆分、`asyncio.gather` 并发检索及父文档去重扩展。
+- **🛡️ 质量闭环**：Reranker 重排序（异常时自动降级保留混合检索排序）+ LLM Grader 二次评估 + 严格上下文锁死与 `[1]`/`[2]` 来源引用。
 
 ## 🚀 一键启动
 
-### Docker Compose（推荐）
+### Docker Compose（推荐：Go Gateway + RAG API 全栈）
 
 ```bash
-# 0. 提前在宿主机启动 MCP 搜索服务（另一个终端）
-npx -y bing-cn-mcp
+# 1. 复制 Docker 环境变量模板并填入真实密钥
+cp .env.docker.example .env.docker
 
-# 1. 编辑 .env.docker，填入 API Key
-# 2. 一键启动 Milvus + MongoDB + RAG API
-docker compose up -d
+# 2. 一键启动 Milvus + MongoDB + Redis + RAG API + Go Gateway
+docker compose up -d --build
 
-# 3. 验证
-curl http://localhost:8000/health
+# 3. 通过网关统一入口 (:8080) 验证健康检查与 OpenAI 兼容问答
+curl http://localhost:8080/ready
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-user-demo" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"adaptive-agentic-rag","messages":[{"role":"user","content":"什么是社会惰化效应？"}]}'
 ```
 
-> ⚠️ MCP 服务 `bing-cn-mcp` 需在宿主机单独启动，不在 Docker Compose 编排范围内。
+> 所有数据库与 `rag_api` 均处于 Docker 内网，仅 Go Gateway (`:8080`) 对外暴露统一入口；Prometheus 指标可通过 `GET http://localhost:8080/metrics` 获取。
 
-启动后访问 Swagger 文档：http://localhost:8000/docs
-
-### 本地运行
+### 本地开发与测试
 
 ```bash
+# 启动 Python RAG API
 pip install -r requirements.txt
-# 确保 Milvus、MongoDB、Embedding 服务已运行
 uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
+
+# 启动 Go Gateway（另一终端）
+cd gateway && go run ./cmd/gateway
+
+# 运行自动化测试
+pytest tests/ -v
+cd gateway && go test -race -v ./...
 ```
 
 ---
@@ -144,9 +166,10 @@ uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 
 ### 文档导入
 
-| 方法   | 路径           | 说明                                   |
-| ------ | -------------- | -------------------------------------- |
-| `POST` | `/ingest/docx` | 上传 DOCX 文件，自动分块、向量化、入库 |
+| 方法   | 路径             | 说明                                           |
+| ------ | ---------------- | ---------------------------------------------- |
+| `POST` | `/ingest/docx`   | 指定允许目录内 DOCX 文件，分块、向量化、入库   |
+| `POST` | `/ingest/upload` | Multipart 直接上传 DOCX 文件并安全校验后入库   |
 
 **请求体：**
 
@@ -174,9 +197,11 @@ uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 
 ### 知识问答
 
-| 方法   | 路径    | 说明                    |
-| ------ | ------- | ----------------------- |
-| `POST` | `/chat` | 发送问题，获取 RAG 回答 |
+| 方法   | 路径                   | 说明                                       |
+| ------ | ---------------------- | ------------------------------------------ |
+| `POST` | `/chat`                | 发送问题，获取 RAG 回答                    |
+| `POST` | `/chat/stream`         | SSE 流式推送节点状态与最终回答             |
+| `POST` | `/v1/chat/completions` | OpenAI 兼容对话接口（支持 `stream: true`） |
 
 **请求体：**
 
@@ -211,9 +236,11 @@ uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 
 ### 健康检查
 
-| 方法  | 路径      | 说明             |
-| ----- | --------- | ---------------- |
-| `GET` | `/health` | 服务健康状态检查 |
+| 方法  | 路径       | 说明                                    |
+| ----- | ---------- | --------------------------------------- |
+| `GET` | `/health`  | 网关存活与上游状态检查                  |
+| `GET` | `/ready`   | 网关就绪探针（校验上游健康与熔断状态）  |
+| `GET` | `/metrics` | Prometheus 指标暴露（QPS/延迟/限流/熔断） |
 
 ---
 
@@ -221,13 +248,24 @@ uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
 
 ```
 adaptive_agentic_rag/
+├── gateway/                        # Go 高性能 API 网关
+│   ├── cmd/gateway/main.go         # 网关入口与优雅停机
+│   ├── internal/
+│   │   ├── config/                 # 环境变量与常量时间 API Key 管理
+│   │   ├── middleware/             # Request-ID、结构化日志、CORS、RBAC 鉴权、限流中间件
+│   │   ├── ratelimit/              # Redis Lua 分布式令牌桶 + 内存降级
+│   │   ├── circuitbreaker/         # Closed/Open/Half-Open 熔断状态机
+│   │   ├── metrics/                # Prometheus /metrics 指标注册表
+│   │   └── proxy/                  # SSE 反向代理、探活聚合与 OpenAI 兼容适配
+│   └── Dockerfile                  # 多阶段构建非 root 网关镜像
+│
 ├── src/
 │   ├── api/                        # FastAPI 路由层
-│   │   ├── main.py                 # 应用入口、lifespan 管理、中间件、全局异常
+│   │   ├── main.py                 # 应用入口、lifespan 管理、Request-ID 中间件、脱敏全局异常
 │   │   └── routers/
-│   │       ├── chat.py             # /chat 问答接口
-│   │       ├── ingest.py           # /ingest 文档导入接口
-│   │       └── query.py            # /milvus/* /mongo/* 数据管理接口
+│   │       ├── chat.py             # /chat 与 /chat/stream (SSE) 接口
+│   │       ├── ingest.py           # /ingest/docx 与 /ingest/upload 文档导入接口
+│   │       └── query.py            # /milvus/* /mongo/* 数据管理接口（RBAC 保护）
 │   │
 │   ├── agent/                      # LangGraph Agent 核心
 │   │   ├── graph.py                # StateGraph 构建、边路由、节点注册
@@ -235,18 +273,19 @@ adaptive_agentic_rag/
 │   │   └── node/
 │   │       ├── router.py           # 意图路由节点（闲聊 vs 检索）
 │   │       ├── rewriter_node.py    # 查询重写节点（代词消解、多跳拆分）
-│   │       ├── retrieve.py         # 混合检索节点（Dense + Sparse 并发）
-│   │       ├── grader_node.py      # LLM Grader 质量评估节点
-│   │       ├── generate_node.py    # 生成回答节点
-│   │       └── web_search_node.py  # MCP 联网兜底节点
+│   │       ├── retrieve.py         # 并发混合检索 + 父文档去重扩展节点
+│   │       ├── grader_node.py      # Rerank + LLM Grader 质量评估节点
+│   │       ├── generate_node.py    # 严格上下文约束生成节点
+│   │       └── web_search_node.py  # MCP 联网兜底节点（含超时与降级）
 │   │
 │   ├── core/                       # 底层客户端封装
 │   │   ├── config.py               # 配置管理（Pydantic Settings）
-│   │   ├── llm_manager.py           # LLM 调用管理（支持多模型）
-│   │   ├── embedding_client.py      # Embedding 客户端
-│   │   ├── vector_client.py         # Milvus 向量库客户端
-│   │   ├── reranker_client.py       # Reranker 重排客户端
-│   │   └── db_client.py             # MongoDB 客户端
+│   │   ├── security.py             # Milvus 防注入、路径穿越校验、网关鉴权
+│   │   ├── llm_manager.py          # LLM 调用管理（支持多模型）
+│   │   ├── embedding_client.py     # Embedding 客户端
+│   │   ├── vector_client.py        # Milvus 向量库客户端
+│   │   ├── reranker_client.py      # Reranker 重排客户端
+│   │   └── db_client.py            # MongoDB & Redis 客户端
 │   │
 │   ├── retrieval/                  # 检索策略
 │   │   └── hybrid.py               # 混合检索（Dense + Sparse WeightedRanker）
@@ -271,12 +310,18 @@ adaptive_agentic_rag/
 │       ├── ragas_scores_chart.png  # 评估结果图表
 │       └── 9qc6xt9qc6xt9qc6.png    # Logo
 │
-├── docker-compose.yml              # 容器编排（Milvus + MongoDB + RAG API）
-├── Dockerfile                      # RAG API 镜像构建
-├── requirements.txt               # Python 依赖
-├── .env.docker                    # Docker 环境变量模板
-├── .gitignore                     # Git 忽略配置
-└── .dockerignore                  # Docker 构建忽略配置
+├── tests/                          # 自动化安全与核心流水线单元测试
+│   ├── conftest.py
+│   ├── test_security.py
+│   └── test_rag_pipeline.py
+├── .github/workflows/ci.yml        # GitHub Actions (Python ruff+pytest & Go race test)
+├── docker-compose.yml              # 全栈编排（Milvus + MongoDB + Redis + RAG API + Go Gateway）
+├── Dockerfile                      # 非 root RAG API 镜像构建
+├── requirements.txt                # Python 依赖
+├── .env.example                    # 本地开发环境变量模板
+├── .env.docker.example             # Docker 环境变量模板
+├── .gitignore                      # Git 忽略配置
+└── .dockerignore                   # Docker 构建忽略配置
 ```
 
 ---

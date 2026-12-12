@@ -7,7 +7,6 @@ from langchain_core.runnables import RunnableConfig
 from src.core.llm_manager import LLMManager
 
 from src.agent.state import GraphState
-from langchain_core.documents import Document
 from langchain_core.messages import trim_messages
 
 logger = logging.getLogger(__name__)
@@ -39,11 +38,9 @@ async def rewriter_node(state: GraphState, config: RunnableConfig) -> Dict[str, 
         raise ValueError("[Rewriter Node] state 缺失 question")
 
     messages = state.get("messages", [])
-    retrieval_grade = state.get("retrieval_grade", "none")
     retrieval_reasoning = state.get("retrieval_reasoning", "无检索反馈")
     past_search_queries = state.get("past_search_queries", [])
     tag = state.get("matched_domain", [])
-    configurable = config.get("configurable", {})
     llm = LLMManager.get_llm(
         
     )

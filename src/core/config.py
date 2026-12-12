@@ -48,12 +48,32 @@ class Settings(BaseSettings):
     mongodb_collection_name: str = "chunks"
 
     # ---- MCP Web Search ----
-    mcp_server_url: str = "https://mcp.api-inference.modelscope.net/0acbd0efb9594a/mcp"
+    mcp_server_url: str = ""
+    web_search_enabled: bool = True
+    web_search_timeout_sec: float = 20.0
+
+    # ---- Security & Gateway ----
+    cors_allow_origins: str = "http://localhost:3000,http://localhost:8080"
+    internal_gateway_secret: str = ""
+    admin_api_token: str = ""
+    ingest_allowed_dir: str = ""
+    max_upload_bytes: int = 20 * 1024 * 1024
 
     # ---- LangSmith ----
     langsmith_api_key: str = ""
     langsmith_tracing: bool = False
     langsmith_project: str = "adaptive-rag"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        origins = [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+        return origins or ["http://localhost:3000"]
+
+    @property
+    def resolved_ingest_dir(self) -> Path:
+        if self.ingest_allowed_dir.strip():
+            return Path(self.ingest_allowed_dir.strip())
+        return _PROJECT_ROOT / "data"
 
 
 @lru_cache

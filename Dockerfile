@@ -4,7 +4,8 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -u 10001 appuser
 
 COPY requirements.txt .
 
@@ -12,7 +13,9 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir uvicorn[standard]
 
 COPY src/ ./src/
-COPY . .
+RUN mkdir -p /app/data && chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 
